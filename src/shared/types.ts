@@ -64,8 +64,32 @@ export interface SearchSession {
   foundIds: string[];
   status: "active" | "won" | "timeout" | "abandoned";
 }
+export type StrikeKind = "light" | "heavy";
+export interface RepairRecord {
+  sourceId: string;
+  assemblyId: string;
+  parts: string[];
+  partials: number[];
+  heavyPartials: number[];
+  decaySeconds: number;
+  nominalMatch: boolean;
+  uncertainParts: string[];
+  installedAt: number;
+  benchStrikes: number;
+}
+export interface SearchRecord {
+  id: string;
+  challengeId: string;
+  startedAt: number;
+  endedAt: number;
+  status: SearchSession["status"];
+  foundIds: string[];
+  events: SearchEvent[];
+}
 export interface GameDocument {
   version: 1;
   rooms: Room[];
   challenges: Challenge[];
+  repairs?: Record<string, RepairRecord>;
+  searches?: SearchRecord[];
 }

@@ -35,6 +35,19 @@ export function validateDocument(value: unknown): GameDocument {
     d.rooms.length > 12
   )
     throw new Error("文件版本或房间数据不受支持。");
+  if (d.repairs !== undefined && (typeof d.repairs !== "object" || !d.repairs))
+    throw new Error("维修记录格式无效。");
+  if (d.searches !== undefined && !Array.isArray(d.searches))
+    throw new Error("寻物记录格式无效。");
+  for (const record of Object.values(d.repairs ?? {}))
+    if (
+      !record ||
+      !record.sourceId ||
+      !Array.isArray(record.parts) ||
+      !Array.isArray(record.partials) ||
+      !Number.isFinite(record.decaySeconds)
+    )
+      throw new Error("维修记录不完整。");
   for (const r of d.rooms) {
     if (
       !r.id ||

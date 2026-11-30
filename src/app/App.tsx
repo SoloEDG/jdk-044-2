@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Room, SearchEvent, SearchSession } from "../shared/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  RepairRecord,
+  Room,
+  SearchEvent,
+  SearchSession,
+  SearchRecord,
+} from "../shared/types";
 import { createGameDocument } from "../shared/defaults";
 import { loadDocument, saveDocument } from "../shared/persistence";
 import {
@@ -21,6 +27,13 @@ import {
   challengeResult,
 } from "../features/targets";
 import { ReviewPanel, roomAt } from "../features/review";
+import {
+  RepairBench,
+  makeRepairRecord,
+  toSearchRecord,
+  type Assessment,
+  type Part,
+} from "../features/repair";
 const initial = createGameDocument();
 export function App() {
   const [doc, setDoc] = useState(() => loadDocument(initial));
@@ -28,9 +41,18 @@ export function App() {
   const [session, setSession] = useState<SearchSession | null>(null);
   const [audioOn, setAudioOn] = useState(false);
   const [replayTime, setReplayTime] = useState<number | null>(null);
+  const [discovered, setDiscovered] = useState<string[]>([]);
+  const [benchOpen, setBenchOpen] = useState(false);
+  const [benchStrikes, setBenchStrikes] = useState(0);
+  const [searches, setSearches] = useState<SearchRecord[]>(
+    () => doc.searches ?? [],
+  );
+  const savedSession = useRef<string | null>(null);
   const challenge = doc.challenges[0],
     elapsed = useTimer(session?.status === "active", challenge.timeLimit),
     playing = session?.status === "active" && replayTime === null;
+  const repairs = doc.repairs;
+  const repairedClock = repairs?.["src-blue"] ?? null;
   const recordSound = useCallback(
     (sourceId: string, occluded: boolean) => {
       if (session?.status !== "active") return;
@@ -48,21 +70,39 @@ export function App() {
     },
     [room, session?.status],
   );
-  const audio = useAudioEngine(room, audioOn && playing, recordSound);
+  const audio = useAudioEngine(
+    room,
+    audioOn && playing,
+    recordSound,
+    repairs,
+    benchOpen,
+  );
   const shown = useMemo(
     () =>
       replayTime !== null && session ? roomAt(session, room, replayTime) : room,
     [replayTime, session, room],
   );
   useEffect(() => {
-    saveDocument(doc);
-  }, [doc]);
+    saveDocument({ ...doc, searches });
+  }, [doc, searches]);
   useEffect(() => {
     if (!session || session.status !== "active") return;
     const status = challengeResult(challenge, session, elapsed);
     if (status !== "active")
       setSession({ ...session, status, endedAt: Date.now() });
   }, [challenge, elapsed, session]);
+  useEffect(() => {
+    if (!session || session.status === "active") return;
+    if (savedSession.current === session.id) return;
+    savedSession.current = session.id;
+    setSearches((previous) => [
+      ...previous,
+      toSearchRecord(session),
+    ]);
+  }, [session]);
+  useEffect(() => {
+    setBenchStrikes(0);
+  }, [benchOpen]);
   function log(
     type: SearchEvent["type"],
     next: Room,
@@ -97,9 +137,32 @@ export function App() {
       ...doc,
       rooms: doc.rooms.map((v) => (v.id === room.id ? r.room : v)),
     });
+    if (r.success) setDiscovered((previous) => [...previous, id]);
+  }
+  function installRepair(
+    parts: Part[],
+    assessment: Assessment,
+    strikes: number,
+  ) {
+    const record: RepairRecord = makeRepairRecord(
+      "src-blue",
+      parts,
+      assessment.partials.map((p) => p.light) as [number, number, number, number],
+      assessment.partials.map((p) => p.heavy) as [number, number, number, number],
+      assessment.decaySeconds,
+      benchStrikes + strikes,
+      assessment.nominalMatch,
+      assessment.uncertainParts.map((p) => p.id),
+    );
+    setDoc((previous) => ({
+      ...previous,
+      repairs: { ...(previous.repairs ?? {}), [record.sourceId]: record },
+    }));
+    setBenchStrikes((value) => value + strikes);
   }
   function start() {
     audio.start();
+    setBenchOpen(false);
     setRoom({
       ...room,
       listener: { x: 235, y: 275 },
@@ -109,6 +172,15 @@ export function App() {
     setSession(startSession(challenge));
     setReplayTime(null);
     setAudioOn(true);
+  }
+  function reset() {
+    setDoc(createGameDocument());
+    setRoom(structuredClone(initial.rooms[0]));
+    setSession(null);
+    setDiscovered([]);
+    setBenchOpen(false);
+    setSearches([]);
+    savedSession.current = null;
   }
   function hear() {
     audio.start();
@@ -239,14 +311,24 @@ export function App() {
             />
           </aside>
           <div className="center-stage">
-            <RoomPanel
-              room={shown}
-              session={session}
-              onMove={move}
-              onFind={find}
-              interactive={playing}
-            />
-            <div className="stage-controls">
+            {benchOpen ? (
+              <RepairBench
+                source={room.sources.find((s) => s.id === "src-blue")!}
+                repair={repairedClock}
+                benchStrikes={benchStrikes}
+                onInstall={installRepair}
+                onLeave={() => setBenchOpen(false)}
+              />
+            ) : (
+              <>
+                <RoomPanel
+                  room={shown}
+                  session={session}
+                  onMove={move}
+                  onFind={find}
+                  interactive={playing}
+                />
+                <div className="stage-controls">
               <div className="transport">
                 <button
                   className="primary-action"
@@ -291,6 +373,8 @@ export function App() {
                 </span>
               </div>
             </div>
+              </>
+            )}
           </div>
           <aside className="right-rail">
             <CluePanel
@@ -315,9 +399,24 @@ export function App() {
                 <span>听者模型</span>
                 <b>双耳方位 / 遮挡衰减</b>
               </div>
-              <button onClick={() => setDoc(createGameDocument())}>
-                重置房间
+              <div className="room-fact">
+                <span>黄铜钟装配</span>
+                <b>{repairedClock ? "已确认维修" : "待维修"}</b>
+              </div>
+              <div className="room-fact">
+                <span>寻物记录</span>
+                <b>{searches.length} 次</b>
+              </div>
+              <button
+                className="bench-entry"
+                disabled={!discovered.includes("src-blue")}
+                onClick={() => setBenchOpen(true)}
+              >
+                {discovered.includes("src-blue")
+                  ? "▸ 进入维修台"
+                  : "找到黄铜钟后可进入维修台"}
               </button>
+              <button onClick={reset}>重置房间</button>
             </section>
           </aside>
         </section>

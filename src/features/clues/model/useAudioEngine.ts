@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { Room } from "../../../shared/types";
+import type { RepairRecord, Room } from "../../../shared/types";
 import { listenAt } from "../../rooms";
-import { sourceIsAudible, toneForSource } from "../lib/oscillator";
+import { sourceIsAudible } from "../lib/oscillator";
+import {
+  playbackSecondsFor,
+  strikeForCycle,
+  toneForSourceWithRepair,
+} from "../lib/repairedTone";
 export function useAudioEngine(
   room: Room,
   enabled: boolean,
   onSound: (sourceId: string, occluded: boolean) => void,
+  repairs?: Record<string, RepairRecord>,
+  muted = false,
 ) {
   const ctx = useRef<AudioContext | null>(null),
     timer = useRef<number | null>(null),
     last = useRef(new Map<string, number>());
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const stop = useCallback(() => {
     if (timer.current !== null) clearInterval(timer.current);
     timer.current = null;
@@ -22,15 +31,27 @@ export function useAudioEngine(
         const sample = listenAt(room, s, room.listener, room.heading),
           prior = last.current.get(s.id) ?? -10;
         if (!sample.heard || time - prior < s.duration * 0.8) continue;
+        // 维修台打开期间，房间实际发声暂停且不计入寻物记录；
+        // 不推进 last 时间戳，离开维修台后下一次发声仍会正常出现。
+        if (mutedRef.current) continue;
         last.current.set(s.id, time);
         onSound(s.id, sample.occluded);
-        const c = ctx.current,
+        const repair = repairs?.[s.id] ?? null,
+          seconds = playbackSecondsFor(s, repair),
+          c = ctx.current,
           b = c.createBuffer(
             1,
-            Math.max(1, Math.floor(s.duration * c.sampleRate)),
+            Math.max(1, Math.floor(seconds * c.sampleRate)),
             c.sampleRate,
           );
-        b.getChannelData(0).set(toneForSource(s, c.sampleRate));
+        b.getChannelData(0).set(
+          toneForSourceWithRepair(
+            s,
+            repair,
+            c.sampleRate,
+            strikeForCycle(s, time, repairs),
+          ),
+        );
         const src = c.createBufferSource(),
           g = c.createGain(),
           p = c.createStereoPanner();
@@ -46,7 +67,7 @@ export function useAudioEngine(
         };
       }
     },
-    [enabled, onSound, room],
+    [enabled, onSound, room, repairs],
   );
   useEffect(() => {
     if (!enabled) {
